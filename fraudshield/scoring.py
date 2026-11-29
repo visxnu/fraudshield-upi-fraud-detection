@@ -62,10 +62,9 @@ def reason_text(name: str, f: dict[str, float], amount: float) -> str:
     if name in ("log_amount_1h", "log_amount_24h"):
         window = "hour" if name.endswith("1h") else "24 hours"
         return f"₹{math.expm1(v):,.0f} already paid in the last {window}"
-    if name == "payee_payers_24h":
-        return f"payee received money from {int(v)} different people in 24 h"
-    if name == "payee_payers_7d":
-        return f"payee received money from {int(v)} different people in 7 days"
+    if name in ("payee_payers_24h", "payee_payers_7d"):
+        who = "1 person" if int(v) == 1 else f"{int(v)} different people"
+        return f"payee received money from {who} in {'24 h' if name.endswith('24h') else '7 days'}"
     if name == "log_payee_inflow_24h":
         return f"payee received ₹{math.expm1(v):,.0f} in the last 24 h"
     if name == "payee_first_time_share_7d":

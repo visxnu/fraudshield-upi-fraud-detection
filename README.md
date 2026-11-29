@@ -1,5 +1,7 @@
 # FraudShield: Real-Time UPI Fraud Detection
 
+**🔗 Live demo: [fraudshield-rjr9.onrender.com](https://fraudshield-rjr9.onrender.com)** (free hosting: the first visit may take ~1 minute to wake up, and the demo restarts from the beginning after it sleeps)
+
 Scores every UPI payment for fraud in milliseconds and decides **allow / review / block**, with a reason for every decision ("new device + 6× usual amount + 2 am"). It monitors itself, notices when fraudsters change tactics, retrains, tests the new model in shadow, and promotes it only if it saves money.
 
 > On the unseen test period, **XGBoost catches 97.2% of fraud while flagging only 0.1% of legitimate payments** (rules baseline: 34.2%). The scoring API decides in **~1 ms server-side (6.4 ms p99 over HTTP)** with reasons. In a 100-day production simulation, monitoring ignored a harmless Diwali shift, caught a change in fraud tactics, and promoted a retrained model that **cut weekly fraud-plus-review cost by 24%**. Analysts review alerts in a live dashboard, and their verdicts become training labels. 55 tests; CI builds and smoke-tests the Docker image.
@@ -236,6 +238,8 @@ With full hindsight, the old model **dipped from 99% to 85% recall** in the firs
 | **Docker** | [Dockerfile](Dockerfile) | Serving-only dependencies (CPU XGBoost, no MLflow or scikit-learn), demo data generated at **build** time from a fixed seed so the container starts in seconds, non-root user, health check |
 | **CI** | [ci.yml](.github/workflows/ci.yml) | Tests + full pipeline, then builds the image and exercises it: health, dashboard, `/score`, a 2,000-payment replay, live stats, the review queue, non-root user |
 | **Deploy** | [render.yaml](render.yaml) | Render blueprint (free web service from the Dockerfile) |
+
+**Known difference in the live demo:** to fit the free server's 512 MB of memory, the deployed container simulates a **2,000-user** world, while the model was trained on 5,000 users. In a smaller world, shops have fewer customers, so payee-popularity features run lower and ordinary payees look slightly more suspicious: expect a somewhat higher false-alarm rate online than in the offline report. It's a small, real example of the distribution shift Phase 4 monitors for. The fix would be to train on the same world size, or to normalise those features by population.
 
 **Fixed while testing in the browser:** explanations said "large amount: ₹6" for a tiny card-testing payment (SHAP says a feature pushed the score *up*, not in which direction the value is unusual), and raw names like "cat electronics" leaked through. Reason texts are now direction-aware and tested.
 
