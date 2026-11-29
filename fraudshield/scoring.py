@@ -47,6 +47,8 @@ def reason_text(name: str, f: dict[str, float], amount: float) -> str:
     if name in ("device_new", "device_age_hours", "devices_7d"):
         if f["device_new"]:
             return "payment from a device never seen for this user"
+        if f["device_age_hours"] < 1:
+            return "device first used less than an hour ago"
         return (f"device first used {f['device_age_hours']:.0f} h ago" if f["device_age_hours"] < 72
                 else f"{int(f['devices_7d'])} different devices used in the last 7 days")
     if name in ("payee_new_for_payer", "payee_times_paid_log"):
@@ -82,7 +84,16 @@ def reason_text(name: str, f: dict[str, float], amount: float) -> str:
         secs = math.expm1(v)
         return f"only {secs / 60:.0f} min after the previous payment" if secs < 3600 else "long gap since the previous payment"
     if name == "log_amount":
-        return f"large amount: ₹{amount:,.0f}"
+        # SHAP says the amount pushed the score UP, but that can mean tiny (card-testing) as well as large
+        return (f"tiny ₹{amount:,.0f} payment, typical of testing whether an account works" if amount <= 10
+                else f"unusually large amount: ₹{amount:,.0f}")
+    if name.startswith("cat_"):
+        return f"{name[4:]} payment, a category often used in this kind of fraud"
+    if name == "payer_history_log":
+        n = math.expm1(v)
+        return f"user has only {n:.0f} payments on record" if n < 20 else "pattern unusual for an established user"
+    if name in ("is_weekend", "payee_is_merchant"):
+        return "payment context unusual for this user"
     return DESCRIPTIONS.get(name, name.replace("_", " "))
 
 

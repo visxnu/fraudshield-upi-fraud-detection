@@ -21,3 +21,26 @@ jobs:
           python -m fraudshield.simulator --users 800 --days 60 --out data/ci
           python -m fraudshield.report data/ci > /dev/null
           python -m fraudshield.train --data data/ci --no-mlflow
+
+  docker:
+    name: Docker image smoke test
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t fraudshield .
+      - name: Run the container and exercise the API and dashboard
+        run: |
+          docker run -d --name fs -p 8000:8000 -e DEMO_STREAM=0 fraudshield
+          for i in $(seq 1 60); do curl -sf localhost:8000/health && break; sleep 2; done
+          curl -sf localhost:8000/health | grep -q '"status":"ok"'
+          curl -sf localhost:8000/ | grep -q 'Review queue'
+          curl -sf -X POST localhost:8000/score -H 'Content-Type: application/json' \
+            -d '{"payer_id":"U00042","payee_vpa":"quick.cash777@ybl","payee_kind":"person","category":"p2p","amount":45000,"device_id":"NEW-PHONE","city":"Delhi","app":"Paytm"}' \
+            | grep -q '"decision"'
+          curl -sf -X POST localhost:8000/demo/replay -H 'Content-Type: application/json' -d '{"count": 2000}' | grep -q '"scored":2000'
+          curl -sf localhost:8000/stats | grep -q '"replay_accuracy"'
+          curl -sf "localhost:8000/queue?include=flagged" | grep -q 'reasons'
+          docker exec fs whoami | grep -q '^app$'
+      - if: failure()
+        run: docker logs fs

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="FraudShield: real-time UPI fraud detection dashboard">
+  <title>FraudShield</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">⛨</span>
+      <span>FraudShield</span>
+      <span class="muted small tagline">real-time UPI fraud detection</span>
+    </div>
+    <div class="controls">
+      <span class="muted small" id="model-version">model …</span>
+      <button id="stream-toggle" class="secondary" type="button">…</button>
+      <label class="small muted">speed
+        <select id="speed" aria-label="Payments per second">
+          <option value="1">1/s</option><option value="3" selected>3/s</option>
+          <option value="10">10/s</option><option value="30">30/s</option>
+        </select>
+      </label>
+      <a class="small" href="/docs" target="_blank" rel="noopener">API docs</a>
+    </div>
+  </header>
+
+  <main>
+    <p class="intro muted small">
+      Held-out payments are replayed as live traffic. Each one is scored in about a millisecond and
+      <b>allowed</b>, sent for <b>review</b>, or <b>blocked</b>. Because this is a replay, the true answer is known,
+      so the live accuracy below is real.
+    </p>
+
+    <section class="stats" aria-label="Live statistics">
+      <div class="card stat"><span class="label">Payments scored</span><strong id="s-total">–</strong><span class="sub" id="s-flagged"></span></div>
+      <div class="card stat"><span class="label">Fraud caught (live)</span><strong id="s-recall">–</strong><span class="sub" id="s-caught"></span></div>
+      <div class="card stat"><span class="label">Alerts that were fraud</span><strong id="s-precision">–</strong><span class="sub" id="s-false"></span></div>
+      <div class="card stat"><span class="label">Scoring latency</span><strong id="s-latency">–</strong><span class="sub" id="s-latency-sub"></span></div>
+      <div class="card stat"><span class="label">Analyst labels</span><strong id="s-labels">–</strong><span class="sub" id="s-labels-sub"></span></div>
+    </section>
+
+    <div class="grid">
+      <section class="card" aria-labelledby="queue-title">
+        <header class="card-head">
+          <h2 id="queue-title">Review queue</h2>
+          <span class="muted small" id="queue-count"></span>
+        </header>
+        <p class="muted small">Your verdicts are saved as training labels for the next retraining.</p>
+        <div id="queue" class="queue"></div>
+      </section>
+
+      <section class="card" aria-labelledby="feed-title">
+        <header class="card-head">
+          <h2 id="feed-title">Live feed</h2>
+          <label class="small muted"><input type="checkbox" id="only-flagged"> flagged only</label>
+        </header>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>From → To</th><th class="num">Amount</th><th>Decision</th><th class="num">Score</th></tr></thead>
+            <tbody id="feed"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid">
+      <section class="card" aria-labelledby="chart-title">
+        <header class="card-head"><h2 id="chart-title">Alerts per minute</h2><span class="muted small">last 30 minutes</span></header>
+        <div id="chart" class="chart" role="img" aria-label="Review and block decisions per minute"></div>
+        <div class="legend small muted"><span class="dot review"></span>review <span class="dot block"></span>block</div>
+      </section>
+
+      <section class="card" aria-labelledby="model-title">
+        <header class="card-head"><h2 id="model-title">Model</h2></header>
+        <dl id="model" class="model"></dl>
+        <h3 class="small">Registry history</h3>
+        <ol id="events" class="events small"></ol>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

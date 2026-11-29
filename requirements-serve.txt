@@ -1,0 +1,6 @@
+# Only what the scoring API + dashboard need (the Docker image). Training/analysis use requirements.txt.
+numpy>=2.0
+pandas>=2.2
+xgboost-cpu>=3.0
+fastapi>=0.115
+uvicorn[standard]>=0.30

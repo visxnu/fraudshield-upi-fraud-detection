@@ -118,19 +118,28 @@ def test_model_and_code_must_agree_on_features(trained, tmp_path):
     ("payee_payers_24h", 12, "12 different people in 24 h"),
     ("merchant_registered_days", 3, "registered only 3 days ago"),
     ("city_away", 1, "outside the user's usual city"),
+    ("cat_electronics", 1, "electronics payment"),
 ])
 def test_reason_sentences(name, value, expected):
     f = {n: 0.0 for n in FEATURES} | {name: value, "amount_vs_median": 1.0}
     assert expected in reason_text(name, f, 1000)
 
 
+def test_amount_reason_knows_tiny_from_large():
+    f = {n: 0.0 for n in FEATURES} | {"amount_vs_median": 1.0}
+    assert "tiny ₹6" in reason_text("log_amount", f, 6)
+    assert "large amount: ₹45,000" in reason_text("log_amount", f, 45000)
+    assert "less than an hour" in reason_text("device_age_hours", f | {"device_age_hours": 0.2}, 100)
+
+
 # ------------------------------------------------------------------ HTTP API
 
 @pytest.fixture
-def client(scorer_and_future):
+def client(trained, scorer_and_future):
     scorer, future = scorer_and_future
     rows = future[PAYMENT_FIELDS + ["is_fraud", "fraud_type"]].to_dict("records")
-    return TestClient(create_app(scorer=scorer, replay_rows=rows, api_key="test-key"))
+    return TestClient(create_app(scorer=scorer, replay_rows=rows, api_key="test-key", stream=False,
+                                 models_dir=trained / "models"))
 
 
 AUTH = {"X-API-Key": "test-key"}
@@ -163,3 +172,57 @@ def test_replay_stats_and_recent_decisions(client):
     flagged = client.get("/decisions", params={"only_flagged": True, "limit": 500}).json()
     assert all(d["decision"] != "allow" and d["reasons"] for d in flagged)
     assert len(client.get("/decisions", params={"limit": 10}).json()) == 10
+
+
+# ------------------------------------------------------------------ Phase 5: analyst workflow + dashboard
+
+def test_review_queue_and_analyst_labels(client):
+    client.post("/demo/replay", json={"count": 3000}, headers=AUTH)
+    queue = client.get("/queue", params={"include": "flagged", "limit": 500}).json()
+    assert queue and all(q["decision"] in ("review", "block") and q["reasons"] for q in queue)
+
+    first = queue[0]
+    assert client.post(f"/queue/{first['txn_id']}", json={"label": "fraud"}).status_code == 401   # needs key
+    r = client.post(f"/queue/{first['txn_id']}", json={"label": "fraud"}, headers=AUTH).json()
+    assert r["label"] == "fraud" and r["was_actually"] in ("fraud", "legit")
+    after = client.get("/queue", params={"include": "flagged", "limit": 500}).json()
+    assert first["txn_id"] not in {q["txn_id"] for q in after}                                    # resolved -> gone
+
+    analysts = client.get("/stats").json()["analysts"]
+    assert analysts["resolved"] == 1 and analysts["confirmed_fraud"] == 1
+    assert analysts["analyst_accuracy"] in (0.0, 1.0)
+
+    allowed = client.get("/decisions", params={"limit": 500}).json()
+    allowed_id = next(d["txn_id"] for d in allowed if d["decision"] == "allow")
+    assert client.post(f"/queue/{allowed_id}", json={"label": "fraud"}, headers=AUTH).status_code == 404
+    assert client.post(f"/queue/{first['txn_id']}", json={"label": "maybe"}, headers=AUTH).status_code == 422
+
+
+def test_feedback_export(client, tmp_path):
+    client.post("/demo/replay", json={"count": 3000}, headers=AUTH)
+    q = client.get("/queue", params={"include": "flagged"}).json()
+    for item in q[:3]:
+        client.post(f"/queue/{item['txn_id']}", json={"label": "legit", "note": "customer confirmed"}, headers=AUTH)
+    n = client.app.state.feedback.export_csv(tmp_path / "labels.csv")
+    lines = (tmp_path / "labels.csv").read_text().splitlines()
+    assert n == min(3, len(q)) and lines[0].startswith("txn_id,label") and len(lines) == n + 1
+
+
+def test_stream_control_and_timeline(client):
+    s = client.get("/demo/stream").json()
+    assert s["running"] is False and s["remaining"] > 0
+    assert client.post("/demo/stream", json={"running": True, "per_second": 5}).status_code == 401
+    s = client.post("/demo/stream", json={"running": True, "per_second": 5}, headers=AUTH).json()
+    assert s["running"] is True and s["per_second"] == 5
+    client.post("/demo/stream", json={"running": False}, headers=AUTH)
+    client.post("/demo/replay", json={"count": 500}, headers=AUTH)
+    timeline = client.get("/stats").json()["timeline"]
+    assert len(timeline) == 30 and sum(m["allow"] + m["review"] + m["block"] for m in timeline) == 500
+
+
+def test_registry_and_dashboard_are_served(client):
+    reg = client.get("/registry").json()
+    assert reg["champion"] and any(e["event"] == "promoted" for e in reg["events"])
+    page = client.get("/")
+    assert page.status_code == 200 and "Review queue" in page.text
+    assert client.get("/static/app.js").status_code == 200

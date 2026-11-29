@@ -1,0 +1,15 @@
+# One-click deploy on Render (https://render.com): New + > Blueprint > pick this repo.
+# Free plan: sleeps after 15 min idle; on wake it restarts the demo from the beginning.
+services:
+  - type: web
+    name: fraudshield
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DEMO_STREAM
+        value: "1"
+      - key: STREAM_PER_SECOND
+        value: "3"
+      # Public demo: visitors may pause the stream and label alerts (synthetic data only).
+      # For a real deployment set API_KEY so /score, /queue and /demo need the X-API-Key header.

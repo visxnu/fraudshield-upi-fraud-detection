@@ -1,0 +1,12 @@
+.git
+.github
+.venv
+.pytest_cache
+**/__pycache__
+data
+data_drift
+experiments
+docs
+tests
+mlflow.db
+mlartifacts

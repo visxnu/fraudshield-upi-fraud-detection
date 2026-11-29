@@ -2,18 +2,26 @@
 
 Scores every UPI payment for fraud in milliseconds and decides **allow / review / block**, with a reason for every decision ("new device + 6× usual amount + 2 am"). It monitors itself, notices when fraudsters change tactics, retrains, tests the new model in shadow, and promotes it only if it saves money.
 
-> **Status:** Phase 4 of 5 complete. On the unseen test period, **XGBoost catches 97.2% of fraud while flagging only 0.1% of legitimate payments** (rules baseline: 34.2%). The scoring API decides in **~1 ms server-side (6.4 ms p99 over HTTP)** with reasons. In a 100-day production simulation, monitoring ignored a harmless Diwali shift, caught a change in fraud tactics, and promoted a retrained model that **cut weekly fraud-plus-review cost by 24%**. 49 tests.
+> On the unseen test period, **XGBoost catches 97.2% of fraud while flagging only 0.1% of legitimate payments** (rules baseline: 34.2%). The scoring API decides in **~1 ms server-side (6.4 ms p99 over HTTP)** with reasons. In a 100-day production simulation, monitoring ignored a harmless Diwali shift, caught a change in fraud tactics, and promoted a retrained model that **cut weekly fraud-plus-review cost by 24%**. Analysts review alerts in a live dashboard, and their verdicts become training labels. 55 tests; CI builds and smoke-tests the Docker image.
+
+![FraudShield dashboard: live statistics, review queue with reasons, live feed](docs/screenshots/dashboard.jpg)
 
 ```
 Transaction simulator ──► Scoring API (FastAPI) ──► allow / review / block + reasons   [Phase 3 ✅]
   (UPI traffic +            │  online features: payments in last 10 min, amount vs usual, new device…
    injected fraud)          ▼
   [Phase 1 ✅]       XGBoost model ◄── registry (champion / challenger) ◄── training    [Phase 2 ✅]
-                            │
+                            │                                    ▲
                     Weekly monitoring: drift (PSI) + delayed-label performance          [Phase 4 ✅]
                       ──► retrain ──► shadow week ──► promote if cheaper
-                            │
-                    Dashboard: live feed, alerts with explanations, analyst review queue [Phase 5]
+                            │                                    │
+                    Dashboard: live feed, alerts with reasons, analyst review queue ─────┘ labels  [Phase 5 ✅]
+```
+
+**Quick start with Docker:**
+```powershell
+docker build -t fraudshield .
+docker run -p 8000:8000 fraudshield          # dashboard at http://localhost:8000, API docs at /docs
 ```
 
 ## Run it
@@ -217,11 +225,33 @@ With full hindsight, the old model **dipped from 99% to 85% recall** in the firs
 4. Why promote on business cost instead of PR-AUC? What's the risk of changing the rule after seeing results?
 5. The old model partly recovered without retraining. Why? Would you have retrained anyway?
 
+## Phase 5: analyst dashboard, Docker and deployment
+
+| Part | Where | Notes |
+|---|---|---|
+| **Live traffic** | [api.py](fraudshield/api.py) `/demo/stream` | A background thread replays held-out payments (3/s by default; start, pause and speed controls on the dashboard). The true labels are known, so **live recall and precision** are real |
+| **Review queue** | `/queue`, `/queue/{txn_id}` | Review and blocked payments with their reasons. An analyst clicks **Confirm fraud** or **Legitimate** |
+| **Labels for retraining** | [feedback.py](fraudshield/feedback.py) | Each verdict is stored in SQLite and exported as CSV for the next training run. This is the label source that Phase 4's "label delay" models. In the replay demo, the dashboard also shows how often analysts agreed with the ground truth |
+| **Dashboard** | [static/](fraudshield/static/) | Plain HTML/CSS/JS, no build step: live stats, review queue, live feed, alerts per minute, model card and registry history. All server text is escaped before rendering; the queue doesn't redraw under the analyst's cursor |
+| **Docker** | [Dockerfile](Dockerfile) | Serving-only dependencies (CPU XGBoost, no MLflow or scikit-learn), demo data generated at **build** time from a fixed seed so the container starts in seconds, non-root user, health check |
+| **CI** | [ci.yml](.github/workflows/ci.yml) | Tests + full pipeline, then builds the image and exercises it: health, dashboard, `/score`, a 2,000-payment replay, live stats, the review queue, non-root user |
+| **Deploy** | [render.yaml](render.yaml) | Render blueprint (free web service from the Dockerfile) |
+
+**Fixed while testing in the browser:** explanations said "large amount: ₹6" for a tiny card-testing payment (SHAP says a feature pushed the score *up*, not in which direction the value is unusual), and raw names like "cat electronics" leaked through. Reason texts are now direction-aware and tested.
+
+### Interview questions for Phase 5
+1. How do analyst decisions get back into the model, and why does that create a label delay?
+2. Why generate the demo data at Docker build time rather than at container start?
+3. Why a separate, smaller requirements file for serving?
+4. What would you change before letting real analysts use this? (authentication, audit log, persistent state, multiple workers)
+5. SHAP said "amount" pushed a ₹6 payment toward fraud. Why was the first explanation text wrong?
+
 ## Roadmap
 - [x] **Phase 1:** transaction simulator, 4 fraud scenarios, data report, tests
 - [x] **Phase 2:** streaming feature engine, time-based split, rules vs LR vs RF vs XGBoost, PR-AUC, cost-based thresholds, MLflow tracking
 - [x] **Phase 3:** real-time scoring API, shared feature engine, SHAP reasons, load test
 - [x] **Phase 4:** PSI drift monitoring, delayed-label performance checks, scheduled retraining, shadow testing, cost-based promotion, model registry
-- [ ] **Phase 5:** dashboard with analyst review queue, Docker, CI, deploy
+- [x] **Phase 5:** analyst dashboard and review queue, feedback labels, Docker image, CI container tests, Render blueprint
+- [ ] Next: persist the feature state (Redis) and run several workers sharded by payer; feed exported analyst labels into the Phase 4 retraining automatically
 
 > **Windows note:** if Smart App Control blocks a library's DLL (`An Application Control policy has blocked this file`), install `scipy==1.16.3`, which loads where newer builds are blocked. Keep the project at a short path such as `C:\projects\fraudshield`.
