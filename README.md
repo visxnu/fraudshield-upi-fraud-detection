@@ -1,16 +1,17 @@
 # FraudShield: Real-Time UPI Fraud Detection
 
-Scores every UPI payment for fraud in milliseconds and decides **allow / review / block**, with a reason for every decision ("new device + 6× usual amount + 2 am"). It monitors itself and retrains when fraudsters change tactics.
+Scores every UPI payment for fraud in milliseconds and decides **allow / review / block**, with a reason for every decision ("new device + 6× usual amount + 2 am"). It monitors itself, notices when fraudsters change tactics, retrains, tests the new model in shadow, and promotes it only if it saves money.
 
-> **Status:** Phase 3 of 5 complete. On the unseen test period, **XGBoost catches 97.9% of fraud while flagging only 0.1% of legitimate payments** (rules baseline: 35.0%). The scoring API decides in **0.8 ms server-side (3.5 ms p99 over HTTP)** and explains every flagged payment. 41 tests, including leakage, train/serve-skew and SHAP-correctness checks.
+> **Status:** Phase 4 of 5 complete. On the unseen test period, **XGBoost catches 97.2% of fraud while flagging only 0.1% of legitimate payments** (rules baseline: 34.2%). The scoring API decides in **~1 ms server-side (6.4 ms p99 over HTTP)** with reasons. In a 100-day production simulation, monitoring ignored a harmless Diwali shift, caught a change in fraud tactics, and promoted a retrained model that **cut weekly fraud-plus-review cost by 24%**. 49 tests.
 
 ```
-Transaction simulator ──► Scoring API (FastAPI) ──► allow / review / block + reasons   [Phase 3]
+Transaction simulator ──► Scoring API (FastAPI) ──► allow / review / block + reasons   [Phase 3 ✅]
   (UPI traffic +            │  online features: payments in last 10 min, amount vs usual, new device…
    injected fraud)          ▼
-  [Phase 1 ✅]       XGBoost model ◄── MLflow registry ◄── training pipeline           [Phase 2]
+  [Phase 1 ✅]       XGBoost model ◄── registry (champion / challenger) ◄── training    [Phase 2 ✅]
                             │
-                    Drift monitoring ──► retrain ──► compare ──► promote                [Phase 4]
+                    Weekly monitoring: drift (PSI) + delayed-label performance          [Phase 4 ✅]
+                      ──► retrain ──► shadow week ──► promote if cheaper
                             │
                     Dashboard: live feed, alerts with explanations, analyst review queue [Phase 5]
 ```
@@ -27,15 +28,19 @@ python -m venv .venv
 mlflow ui --backend-store-uri sqlite:///mlflow.db                    # browse experiment runs at http://127.0.0.1:5000
 .\.venv\Scripts\python.exe -m uvicorn fraudshield.api:create_app --factory --port 8000   # scoring API, docs at /docs
 .\.venv\Scripts\python.exe -m fraudshield.loadtest --n 3000 --concurrency 1 4 16         # with the API running
+
+# Phase 4: 100 days with a Diwali week and a change in fraud tactics, then the monitoring simulation
+.\.venv\Scripts\python.exe -m fraudshield.simulator --days 100 --festival-day 51 --drift-day 64 --out data_drift
+.\.venv\Scripts\python.exe -m fraudshield.monitor --data data_drift  # docs/monitoring_report.md
 ```
 
-The dataset is generated, not downloaded: the same `--seed` always produces the same data, so `data/` is not committed.
+The datasets are generated, not downloaded: the same `--seed` always produces the same data, so `data/` is not committed.
 
 ## Phase 1: the data
 
 Real bank transactions are private, so this project **simulates** them. That's standard for fraud portfolio projects. The README says so openly, and the simulator is designed so the ML problem is realistic, not easy.
 
-**542,371 transactions · 5,000 users · 60 days · 2,714 fraudulent (0.50%) in 837 incidents** ([full report](docs/data_report.md))
+**542,370 transactions · 5,000 users · 60 days · 2,713 fraudulent (0.50%) in 854 incidents** ([full report](docs/data_report.md))
 
 ### Normal behaviour
 - 5,000 users in Kerala, Bengaluru, Chennai and Hyderabad, in three income bands, each with their own spending mix, favourite shops and 3–10 regular contacts.
@@ -59,12 +64,12 @@ For each simple clue, the **single-signal AUC** measures how well it separates f
 
 | Clue (from past data only) | AUC alone |
 |---|---|
-| new payee in last 24 h | 0.918 |
-| payments in last 10 min | 0.799 |
-| new device in last 24 h | 0.762 |
-| amount vs user's usual | 0.715 |
-| away from home city | 0.689 |
-| night (0–5 am) | 0.610 |
+| new payee in last 24 h | 0.917 |
+| payments in last 10 min | 0.796 |
+| new device in last 24 h | 0.765 |
+| amount vs user's usual | 0.730 |
+| away from home city | 0.682 |
+| night (0–5 am) | 0.603 |
 
 No single clue is enough. "New payee" scores 0.92, but 16% of *normal* payments also go to someone new. Alone, it would flag ~76,000 innocent payments to catch 2,700 frauds. The model must **combine** clues, which is Phase 2.
 
@@ -73,7 +78,7 @@ No single clue is enough. "New payee" scores 0.92, but 16% of *normal* payments 
 2. **No fraud in the first week,** so every victim has a history to compare against, as in a real bank.
 3. **Labels and ground truth are separate from features.** `is_fraud`, `fraud_type`, `incident_id` and `truth.json` (mule accounts, fake shops) are for training and evaluation only.
 4. **Point-in-time clues.** Every clue uses only *earlier* transactions. Using future data ("leakage") is the most common mistake in fraud projects, and interviewers check for it.
-5. **Reproducible:** one seed, one dataset. Settings live in [config.py](fraudshield/config.py), including the scenario mix that Phase 4 changes to simulate fraudsters adapting.
+5. **Reproducible:** one seed, one dataset. Settings live in [config.py](fraudshield/config.py), including the tactics change and festival week used in Phase 4.
 
 ### Interview questions for Phase 1
 1. Why is accuracy a useless metric at 0.5% fraud? What would you use instead?
@@ -85,11 +90,11 @@ No single clue is enough. "New payee" scores 0.92, but 16% of *normal* payments 
 ## Phase 2: features and models
 
 ### One feature engine for training and live scoring
-[features.py](fraudshield/features.py) is a **streaming** engine: for each payment it computes 38 features from the state *before* the payment, then updates the state. Training replays history through it, and Phase 3's API will call the exact same code, so there's **no training/serving skew** and **no leakage by construction**. Two tests prove both: features of earlier payments never change when later ones are added, and the batch and live paths give identical numbers. It runs at about 5,800 payments per second (about 0.2 ms each).
+[features.py](fraudshield/features.py) is a **streaming** engine: for each payment it computes 37 features from the state *before* the payment, then updates the state. Training replays history through it, and the Phase 3 API calls the exact same code, so there's **no training/serving skew** and **no leakage by construction**. Two tests prove both: features of earlier payments never change when later ones are added, and the batch and live paths give identical numbers. It runs at about 5,800 payments per second (about 0.2 ms each).
 
 | Family | Examples |
 |---|---|
-| **Payer:** is this normal for *this* user? | amount vs their usual and their largest, new device and device age, first payment to this payee, payments in last 10 min / 1 h, tiny "test" payments, away from usual city |
+| **Payer:** is this normal for *this* user? | amount vs their usual and their largest, new device and device age (capped at 7 days), first payment to this payee, payments in last 10 min / 1 h, tiny "test" payments, away from usual city |
 | **Payee:** who receives the money? | people paying this payee in 24 h / 7 days, share of first-time payers, account age, merchant registration age |
 | **Context** | hour, night, weekend, category |
 
@@ -100,21 +105,21 @@ Days 1–7 are warm-up (history only) · **train** days 8–41 · **validation**
 
 | Model | PR-AUC | Recall @ 0.1% false alarms | Recall @ 0.5% false alarms |
 |---|---|---|---|
-| Rules (what a bank might run before ML) | 0.508 | 35.0% | 64.3% |
-| Logistic regression | 0.912 | 84.4% | 93.6% |
-| Random forest | 0.984 | 96.2% | 99.5% |
-| **XGBoost** | **0.988** | **97.9%** | **99.5%** |
+| Rules (what a bank might run before ML) | 0.530 | 34.2% | 63.7% |
+| Logistic regression | 0.914 | 82.0% | 95.4% |
+| Random forest | 0.979 | 96.3% | 98.8% |
+| **XGBoost** | **0.988** | **97.2%** | **99.5%** |
 
 ![Precision-recall curves on the test period](docs/img/pr_curves.png)
 
-**At the chosen operating point** (thresholds picked on validation by business cost: missed-fraud ₹ + ₹75 per alert), XGBoost on the 10 test days flags **98.3% of fraudulent payments** and stops **99.5% of fraudulent rupees**, with **54 alerts a day, 12 of them false**, out of ~8,700 payments a day. A second, stricter threshold **auto-blocks** 97.2% of fraud at 88.8% precision; the rest goes to an analyst.
+**At the chosen operating point** (thresholds picked on validation by business cost: missed-fraud ₹ + ₹75 per alert), XGBoost on the 10 test days flags **98.9% of fraudulent payments** and stops **99.6% of fraudulent rupees**, with **83 alerts a day, 27 of them false**, out of ~8,700 payments a day. A second, stricter threshold **auto-blocks** 96.1% of fraud at 91.0% precision; the rest goes to an analyst.
 
 | Scenario | Caught |
 |---|---|
 | Account takeover | 100% |
+| Social engineering | 100% |
 | Test then drain | 100% |
-| Social engineering | 95.6% |
-| **Fake merchant** | **63.6%**: the hard case (a hijacked old shop selling at normal prices) |
+| **Fake merchant** | **84.6%**: the hard case (a hijacked old shop selling at normal prices) |
 
 ### Honest notes (say these in interviews)
 - **The first model scored PR-AUC 0.994. I didn't report it; I investigated.** There was no leakage, but the simulator was too easy: fraud was always huge, mules and fake shops were always brand new, and only 2% of normal users ever changed device, so "device age" alone carried 40% of the model. I added realistic hard cases (rented mule accounts, hijacked merchants, remote-access takeovers, small frauds, legitimate look-alikes, app reinstalls and second devices) and then **stopped tuning the data**, rather than tuning it toward a target score.
@@ -152,11 +157,11 @@ The same user's normal ₹480 grocery payment scores 0.00001 → **allow**.
 ### Performance (laptop, one worker)
 | Concurrent clients | Throughput | p50 | p99 |
 |---|---|---|---|
-| 1 | 409 req/s | 2.3 ms | 3.5 ms |
-| 4 | **629 req/s** | 6.0 ms | 10.0 ms |
-| 16 | 626 req/s | 24.9 ms | 36.2 ms |
+| 1 | 329 req/s | 2.8 ms | 6.4 ms |
+| 4 | **518 req/s** | 7.0 ms | 17.5 ms |
+| 16 | 543 req/s | 28.7 ms | 40.8 ms |
 
-Scoring itself takes **0.8 ms**; the rest is HTTP and JSON. Throughput levels off at about 630 req/s because the per-user state is shared, so a worker scores one payment at a time. To scale out, run several workers and route each payer to the same one (shard by payer ID), or move the state to Redis. That's the production design; this repo keeps the state in memory.
+Scoring itself takes **~1 ms**; the rest is HTTP and JSON. Throughput levels off at about 540 req/s because the per-user state is shared, so a worker scores one payment at a time. To scale out, run several workers and route each payer to the same one (shard by payer ID), or move the state to Redis. That's the production design; this repo keeps the state in memory.
 
 ### Verified by tests
 - **Live = offline:** the API's score for a payment equals the training pipeline's score (to 0.0001).
@@ -170,11 +175,53 @@ Scoring itself takes **0.8 ms**; the rest is HTTP and JSON. Throughput levels of
 4. Should a *blocked* payment update the user's state? Why?
 5. What happens to this service's state on restart, and how would you make it durable?
 
+## Phase 4: monitoring, retraining and champion vs challenger
+
+A 100-day simulation of the model in production ([full report](docs/monitoring_report.md)):
+- **Days 51–57, Diwali (harmless):** 40% more payments and much more shopping. The *data* shifts, but fraud doesn't.
+- **From day 64, fraudsters adapt (harmful):** they've learned new devices get blocked, so takeovers move to **remote-access apps on the victim's own phone** (attacker-phone takeovers fall from 69% to 17%), amounts get smaller, and they switch to fresh mule accounts.
+
+Every week, [monitor.py](fraudshield/monitor.py) does what an ML team would, using only what it would know that day:
+
+| Check | Needs labels? | Used for |
+|---|---|---|
+| **Data drift:** PSI of features and scores, this week vs the previous 4 weeks ([drift.py](fraudshield/drift.py)) | No, so it's available at once | Early warning: "investigate". It never triggers retraining by itself |
+| **Performance:** recall and PR-AUC on the latest week whose fraud labels have arrived (**3-day delay**) | Yes | A drop of more than 10 points schedules a retrain |
+| **Retrain:** one week after the alert, so the new pattern has labelled examples; the last 2 weeks weighted 3× | Yes | Produces a **challenger** |
+| **Shadow week:** the challenger scores every payment but decides nothing | No | Fair side-by-side comparison on identical traffic |
+| **Promote** if the challenger's **business cost** (missed-fraud ₹ + ₹75 per alert) is ≥5% lower and its PR-AUC is no worse ([registry.py](fraudshield/registry.py) logs why) | Yes | The same yardstick used to choose thresholds in Phase 2 |
+
+### What happened
+| Check day | What the monitor saw | Action |
+|---|---|---|
+| 57 | Score PSI **0.32 (major)**, Diwali; recall 99% | Investigate, **don't retrain**: performance is fine ✅ |
+| 71 | Recall on labelled days 61–67 fell to **87%** (expected 99%); moderate drift | Performance alert → retrain next week |
+| 78 | Challenger `v2` trained on days 8–70 (recent days weighted) | Shadow from day 78 |
+| 92 | Shadow week 78–84: **cost ₹55,973 vs ₹73,198 (−24%)**, missed fraud **₹20,348 vs ₹43,348**, recall 99% vs 95%, PR-AUC 0.987 vs 0.980, at 18 vs 9 false alarms a day | **Promoted** ✅ |
+
+![Weekly recall: never retrain vs the monitored system](docs/img/monitoring_timeline.png)
+
+With full hindsight, the old model **dipped from 99% to 85% recall** in the first week of new tactics. Social engineering fell from 93% to 77% and fake shops from 92% to 78%. It then **partly recovered on its own** (93% → 98%), because its payee-network features adapt: once new mule accounts have received from several victims, they look suspicious again. The promoted model reached **100% recall and PR-AUC 0.996** in its first live week (old model: 98%, 0.989).
+
+### Honest notes (say these in interviews)
+- **The monitor found three bugs in my own features.** `payer_age_days` and device age "drifted" every week (PSI 8.3 and 2.7), because in a simulation where everyone joins on day 1 they just measure time since the start, so production values always exceeded the training range. I removed the first, capped the second at 7 days, excluded calendar-growing features from drift checks, and switched drift to a **rolling 4-week reference** so slow maturing doesn't look like drift.
+- **My first retraining policy was wrong.** The challenger trained right after the alert had *no* new-tactic fraud in its training data (it only reached validation), so it lost. Waiting a week for labels and weighting recent data fixed that.
+- **I changed the promotion rule twice, after seeing results.** That's a real risk of fooling yourself, so here's the history: "+0.02 PR-AUC" was impossible near a 0.98 ceiling, and an ad-hoc false-alarm cap was arbitrary. The final rule reuses Phase 2's business-cost formula rather than a new number picked to get a result.
+- **Detection to fix took 28 days** (tactics changed on day 64; the better model went live on day 92). Most of that is waiting for labels and the shadow week. Faster fraud reports, or a shorter shadow when the gap is large, would cut it. A good discussion point.
+- **Data drift ≠ worse model.** The biggest drift alarm (Diwali) needed no action, and the harmful change produced only moderate drift. That's why the decision to retrain rests on delayed labels, not on PSI.
+
+### Interview questions for Phase 4
+1. Why didn't the Diwali drift alarm trigger retraining? What would have happened if it had?
+2. Fraud labels arrive late. How does that shape the monitoring design?
+3. What is a shadow deployment, and why not just compare the models on old test data?
+4. Why promote on business cost instead of PR-AUC? What's the risk of changing the rule after seeing results?
+5. The old model partly recovered without retraining. Why? Would you have retrained anyway?
+
 ## Roadmap
 - [x] **Phase 1:** transaction simulator, 4 fraud scenarios, data report, tests
 - [x] **Phase 2:** streaming feature engine, time-based split, rules vs LR vs RF vs XGBoost, PR-AUC, cost-based thresholds, MLflow tracking
-- [x] **Phase 3:** real-time scoring API, shared feature engine, SHAP reasons, load test (p99 3.5 ms)
-- [ ] **Phase 4:** drift detection, automatic retraining, champion vs challenger
+- [x] **Phase 3:** real-time scoring API, shared feature engine, SHAP reasons, load test
+- [x] **Phase 4:** PSI drift monitoring, delayed-label performance checks, scheduled retraining, shadow testing, cost-based promotion, model registry
 - [ ] **Phase 5:** dashboard with analyst review queue, Docker, CI, deploy
 
 > **Windows note:** if Smart App Control blocks a library's DLL (`An Application Control policy has blocked this file`), install `scipy==1.16.3`, which loads where newer builds are blocked. Keep the project at a short path such as `C:\projects\fraudshield`.

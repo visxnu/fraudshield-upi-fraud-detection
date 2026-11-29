@@ -25,14 +25,18 @@ import numpy as np
 import pandas as pd
 
 MIN, HOUR, DAY = 60, 3600, 86400
+FEATURE_VERSION = 4      # bump whenever a feature's definition changes, so cached feature tables are rebuilt
+DEVICE_AGE_CAP_H = 168   # "is this device less than a week old?" Older devices are all equally trusted
 CATEGORIES = ["grocery", "food", "fuel", "shopping", "p2p", "utilities", "recharge", "electronics"]
 
 FEATURES = [
     # context
     "log_amount", "hour", "is_night", "is_weekend", "payee_is_merchant",
     *[f"cat_{c}" for c in CATEGORIES],
-    # payer behaviour
-    "payer_history_log", "payer_age_days", "amount_vs_median", "amount_vs_max", "amount_zscore",
+    # payer behaviour. (payer_age_days is computed but NOT a model input: in a simulation where everyone
+    # "joins" on day 1 it just measures time since the start, so production values always exceed the
+    # training range. Found by the Phase 4 drift monitor: PSI 8.3 every week.)
+    "payer_history_log", "amount_vs_median", "amount_vs_max", "amount_zscore",
     "log_secs_since_last", "txns_10m", "txns_1h", "txns_24h", "log_amount_1h", "log_amount_24h", "small_txns_1h",
     "device_new", "device_age_hours", "devices_7d", "payee_new_for_payer", "payee_times_paid_log",
     "city_away", "app_unusual",
@@ -133,7 +137,7 @@ class FeatureEngine:
                 log_amount_24h=math.log1p(sum(a for _, a in recent)),
                 small_txns_1h=sum(t - ts <= HOUR and a <= 10 for ts, a in recent),
                 device_new=float(device_first is None),
-                device_age_hours=0.0 if device_first is None else min(720.0, (t - device_first) / HOUR),
+                device_age_hours=0.0 if device_first is None else min(DEVICE_AGE_CAP_H, (t - device_first) / HOUR),
                 devices_7d=1 + sum(1 for d, last in p.device_last.items()
                                    if d != txn["device_id"] and t - last <= 7 * DAY),
                 payee_new_for_payer=float(p.payees[txn["payee_vpa"]] == 0),

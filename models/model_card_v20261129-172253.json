@@ -1,6 +1,5 @@
 {
- "version": "v20261129-1535",
- "model_file": "fraud_xgb_v20261129-1535.json",
+ "version": "v20261129-172253",
  "features": [
   "log_amount",
   "hour",
@@ -16,7 +15,6 @@
   "cat_recharge",
   "cat_electronics",
   "payer_history_log",
-  "payer_age_days",
   "amount_vs_median",
   "amount_vs_max",
   "amount_zscore",
@@ -41,28 +39,28 @@
   "payee_first_time_share_7d",
   "log_payee_inflow_24h"
  ],
- "best_iteration": 427,
+ "best_iteration": 483,
  "thresholds": {
-  "review": 0.0319117046892643,
-  "block": 0.15409404039382935
+  "review": 0.006385563872754574,
+  "block": 0.06964781880378723
  },
  "test_metrics": {
-  "pr_auc": 0.9881563654785864,
-  "roc_auc": 0.9999051211806831,
-  "recall_at_fpr_0.1%": 0.9787234042553191,
-  "recall_at_fpr_0.5%": 0.9952718676122931,
-  "recall": 0.983451536643026,
-  "precision": 0.7717996289424861,
-  "money_caught": 0.9947267236086904,
-  "alerts_per_day": 53.9,
-  "false_alarms_per_day": 12.3,
-  "blocked_recall": 0.9716312056737588,
-  "blocked_precision": 0.8876889848812095
+  "pr_auc": 0.9878341527677997,
+  "roc_auc": 0.9998784209956858,
+  "recall_at_fpr_0.1%": 0.971830985915493,
+  "recall_at_fpr_0.5%": 0.9947183098591549,
+  "recall": 0.9894366197183099,
+  "precision": 0.6762936221419976,
+  "money_caught": 0.9961825486727166,
+  "alerts_per_day": 83.1,
+  "false_alarms_per_day": 26.9,
+  "blocked_recall": 0.9612676056338029,
+  "blocked_precision": 0.91
  },
  "scenario_recall": {
   "account_takeover": 1.0,
-  "fake_merchant": 0.6363636363636364,
-  "social_engineering": 0.9558823529411765,
+  "fake_merchant": 0.8461538461538461,
+  "social_engineering": 1.0,
   "test_then_drain": 1.0
  },
  "splits": {
@@ -91,5 +89,6 @@
   "scale_pos_weight": 5,
   "seed": 0
  },
- "trained_at": "2026-11-29T15:35:58"
+ "trained_at": "2026-11-29T17:22:53",
+ "model_file": "fraud_xgb_v20261129-172253.json"
 }

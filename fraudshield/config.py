@@ -61,3 +61,16 @@ class SimConfig:
         "test_then_drain":    0.15,    # tiny "test" payments, then large transfers
         "fake_merchant":      0.20,    # pays a fake online shop that collects from many victims
     })
+
+    # ---- Phase 4: fraudsters adapt. From `drift_day`, they have learned that new devices get blocked:
+    drift_day: int | None = None       # None = no change in tactics
+    drift_scenario_mix: dict = field(default_factory=lambda: {
+        "account_takeover": 0.45, "social_engineering": 0.35, "test_then_drain": 0.05, "fake_merchant": 0.15})
+    drift_p_remote_access: float = 0.85   # takeovers now mostly via screen-sharing apps on the victim's own phone
+    drift_p_small_fraud: float = 0.5      # ... with amounts that blend in more often
+    drift_new_mules: bool = True          # ... and a fresh set of mule accounts (the old ones got flagged)
+
+    # ---- Phase 4: a HARMLESS change in normal behaviour, e.g. Diwali week: more and bigger shopping.
+    # The data shifts, but fraud doesn't, so a good monitor should NOT retrain because of it.
+    festival_start: int | None = None
+    festival_days: int = 7

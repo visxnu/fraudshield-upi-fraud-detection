@@ -1,0 +1,31 @@
+{
+ "champion": "v20261129-172253",
+ "models": {
+  "v20261129-172253": {
+   "status": "champion",
+   "created": "2026-11-29T17:22:53",
+   "train_window": [
+    7,
+    41
+   ],
+   "test_metrics": {
+    "pr_auc": 0.9878341527677997,
+    "recall": 0.9894366197183099
+   }
+  }
+ },
+ "events": [
+  {
+   "at": "2026-11-29T17:22:53",
+   "event": "registered",
+   "version": "v20261129-172253",
+   "reason": "offline training run (train.py)"
+  },
+  {
+   "at": "2026-11-29T17:22:53",
+   "event": "promoted",
+   "version": "v20261129-172253",
+   "reason": "offline training: test PR-AUC 0.988"
+  }
+ ]
+}

@@ -30,7 +30,8 @@ from sklearn.linear_model import LogisticRegression  # noqa: E402
 from sklearn.pipeline import make_pipeline  # noqa: E402
 from sklearn.preprocessing import StandardScaler  # noqa: E402
 
-from .features import DESCRIPTIONS, FEATURES, build_feature_table  # noqa: E402
+from . import registry  # noqa: E402
+from .features import DESCRIPTIONS, FEATURE_VERSION, FEATURES, build_feature_table  # noqa: E402
 from .metrics import Thresholds, choose_thresholds, evaluate  # noqa: E402
 from .simulator import load_transactions  # noqa: E402
 
@@ -50,11 +51,13 @@ def load_dataset(folder: str | Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     cache = folder / "features.npz"
     if cache.exists():
         z = np.load(cache, allow_pickle=False)
-        if list(z["columns"]) == FEATURES and len(z["X"]) == len(tx):
+        fresh = ("version" in z and int(z["version"]) == FEATURE_VERSION and list(z["columns"]) == FEATURES
+                 and len(z["X"]) == len(tx))
+        if fresh:
             return tx, pd.DataFrame(z["X"], columns=FEATURES, index=tx.index)
     merchants = pd.read_csv(folder / "merchants.csv.gz")
     X = build_feature_table(tx, merchants)
-    np.savez_compressed(cache, X=X.to_numpy(), columns=np.array(FEATURES))
+    np.savez_compressed(cache, X=X.to_numpy(), columns=np.array(FEATURES), version=np.array(FEATURE_VERSION))
     return tx, X
 
 
@@ -75,6 +78,14 @@ def rules_score(X: pd.DataFrame) -> np.ndarray:
     return score.to_numpy(dtype=float)
 
 
+def fit_xgb(Xtr, ytr, Xva, yva, weight=None) -> xgb.Booster:
+    """XGBoost with early stopping on validation PR-AUC (also used by the monitor to train challengers).
+    `weight` lets retraining count recent examples more (new fraud tactics are rare at first)."""
+    dtr, dva = xgb.DMatrix(Xtr, label=ytr, weight=weight), xgb.DMatrix(Xva, label=yva)
+    return xgb.train(XGB_PARAMS, dtr, num_boost_round=2000, evals=[(dva, "valid")],
+                     early_stopping_rounds=100, verbose_eval=False)
+
+
 def fit_models(Xtr, ytr, Xva, yva) -> dict:
     models = {}
     t0 = time.time()
@@ -83,9 +94,7 @@ def fit_models(Xtr, ytr, Xva, yva) -> dict:
     models["Random forest"] = RandomForestClassifier(
         n_estimators=300, min_samples_leaf=3, max_features="sqrt", class_weight="balanced_subsample",
         n_jobs=-1, random_state=0).fit(Xtr, ytr)
-    dtr, dva = xgb.DMatrix(Xtr, label=ytr), xgb.DMatrix(Xva, label=yva)
-    booster = xgb.train(XGB_PARAMS, dtr, num_boost_round=2000, evals=[(dva, "valid")],
-                        early_stopping_rounds=100, verbose_eval=False)
+    booster = fit_xgb(Xtr, ytr, Xva, yva)
     models["XGBoost"] = booster
     print(f"trained 3 ML models in {time.time() - t0:.0f}s (XGBoost stopped at {booster.best_iteration + 1} trees)")
     return models
@@ -242,16 +251,14 @@ def run(folder: str = "data", use_mlflow: bool = True) -> dict:
     scenario_recall = {ft: float(flagged[(test_tx["fraud_type"] == ft).to_numpy()].mean())
                        for ft in sorted(test_tx.loc[test_tx.is_fraud == 1, "fraud_type"].unique())}
 
-    MODELS.mkdir(exist_ok=True)
-    version = datetime.now().strftime("v%Y%m%d-%H%M")
-    model_path = MODELS / f"fraud_xgb_{version}.json"
-    booster.save_model(model_path)
-    card = {"version": version, "model_file": model_path.name, "features": FEATURES,
+    version = datetime.now().strftime("v%Y%m%d-%H%M%S")
+    card = {"version": version, "features": FEATURES,
             "best_iteration": booster.best_iteration, "thresholds": {"review": th.review, "block": th.block},
             "test_metrics": results["XGBoost"], "scenario_recall": scenario_recall, "splits": SPLITS,
             "params": XGB_PARAMS, "trained_at": datetime.now().isoformat(timespec="seconds")}
-    (MODELS / f"model_card_{version}.json").write_text(json.dumps(card, indent=1))
-    (MODELS / "champion.json").write_text(json.dumps({"version": version}, indent=1))
+    registry.register(MODELS, booster, card, reason="offline training run (train.py)")
+    registry.promote(MODELS, version, reason=f"offline training: test PR-AUC {results['XGBoost']['pr_auc']:.3f}")
+    model_path = MODELS / f"fraud_xgb_{version}.json"
 
     charts(y[te], test_scores, booster, scenario_recall)
     meta = {"trained_at": card["trained_at"][:16].replace("T", " "), "n_train": int(tr.sum()), "n_test": int(te.sum()),

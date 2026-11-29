@@ -6,3 +6,5 @@ data/
 mlruns/
 mlflow.db
 mlartifacts/
+data_drift/
+experiments/drift/models/fraud_xgb_*.json

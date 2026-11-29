@@ -197,16 +197,19 @@ class Simulator:
         for d in range(cfg.days):
             day = cfg.start + timedelta(days=d)
             device = self._device_on(u, d)
-            away =trip is not None and trip[0] <= d <= trip[1]
+            away = trip is not None and trip[0] <= d <= trip[1]
             city = trip[2] if away else u.city
+            festive = cfg.festival_start is not None and cfg.festival_start <= d < cfg.festival_start + cfg.festival_days
 
-            # ---- everyday payments
-            n = r.poisson(u.rate * (1.25 if day.weekday() >= 5 else 1.0))
+            # ---- everyday payments (festival week: more payments, more shopping, bigger baskets, new shops)
+            n = r.poisson(u.rate * (1.25 if day.weekday() >= 5 else 1.0) * (1.6 if festive else 1.0))
             for _ in range(n):
-                cat = cats[r.choice(len(cats), p=u.cat_weights)]
+                cat = "shopping" if festive and r.random() < 0.4 else cats[r.choice(len(cats), p=u.cat_weights)]
                 median, sigma, _ = CATEGORIES[cat]
+                if festive and cat == "shopping":
+                    median *= 2.2
                 hour = int(r.choice(24, p=HOURS[cat]))
-                new = away or r.random() < cfg.p_new_payee
+                new = away or r.random() < cfg.p_new_payee * (4 if festive else 1)
                 if cat == "p2p":
                     payee, kind = (self._vpa(int(r.integers(100000, 999999))) if new
                                    else u.contacts[r.choice(len(u.contacts), p=u.contact_p)]), "person"
@@ -255,18 +258,23 @@ class Simulator:
                           self._amount(median * u.mult, sigma), device, city, u.app)
 
     # ------------------------------------------------------------------ fraud scenarios
-    def _incident(self, scenario: str, u: User, mules: list[str]) -> int:
+    def _drifted(self, day: int) -> bool:
+        return self.cfg.drift_day is not None and day >= self.cfg.drift_day
+
+    def _incident(self, scenario: str, u: User, mules: list[str], day: int) -> int:
         r, cfg = self.rng, self.cfg
         inc = len(self.incidents)
         mules = [m for m in mules if m != u.vpa]          # a rented mule never "robs" itself
-        day = int(r.integers(cfg.warmup_days, cfg.days))
         other_city = r.choice([c for c in CITIES if c != u.city])
         start_n = len(self.rows)
+        drifted = self._drifted(day)                      # Phase 4: new tactics after the drift day
 
-        small = r.random() < cfg.p_small_fraud       # v2: "low and slow" fraud that stays near normal amounts
+        p_small = cfg.drift_p_small_fraud if drifted else cfg.p_small_fraud
+        p_remote = cfg.drift_p_remote_access if drifted else cfg.p_remote_access
+        small = r.random() < p_small                 # v2: "low and slow" fraud that stays near normal amounts
 
         if scenario == "account_takeover":
-            if r.random() < cfg.p_remote_access:
+            if r.random() < p_remote:
                 # v2: victim installed a screen-sharing app: attacker drives the victim's OWN phone, daytime, at home
                 device, app, city = self._device_on(u, day), u.app, u.city
                 hour = int(r.integers(9, 22))
@@ -310,12 +318,15 @@ class Simulator:
                 t += timedelta(minutes=int(r.integers(1, 5)))
 
         elif scenario == "fake_merchant":
-            shop = r.choice(list(self.fake_windows))
-            d0, d1, cat = self.fake_windows[shop]
+            # the victim pays a fake shop that is "open" that day (or the one whose window is closest)
+            shops = list(self.fake_windows)
+            gap = [0 if w[0] <= day <= w[1] else min(abs(day - w[0]), abs(day - w[1])) for w in self.fake_windows.values()]
+            nearest = [s for s, g in zip(shops, gap) if g == min(gap)]
+            shop = nearest[int(r.integers(len(nearest)))]
+            cat = self.fake_windows[shop][2]
             price = int(r.choice([999, 1499, 1999, 2499, 3999, 4999, 7999, 9999, 14999]))
-            pay_day = int(r.integers(d0, d1 + 1))
-            self._add(self._ts(pay_day, int(r.choice(24, p=HOURS["shopping"]))), u, shop, "merchant",
-                      cat, price, self._device_on(u, pay_day), u.city, u.app, scenario, inc)
+            self._add(self._ts(day, int(r.choice(24, p=HOURS["shopping"]))), u, shop, "merchant",
+                      cat, price, self._device_on(u, day), u.city, u.app, scenario, inc)
 
         n = len(self.rows) - start_n
         self.incidents.append({"incident_id": inc, "scenario": scenario, "victim": u.user_id, "transactions": n})
@@ -335,14 +346,23 @@ class Simulator:
         n_rented = int(round(cfg.n_mules * cfg.p_rented_mule))
         mules = ([self._vpa(500000 + i) for i in range(cfg.n_mules - n_rented)]
                  + [users[j].vpa for j in r.choice(len(users), size=n_rented, replace=False)])
+        # Phase 4: after the drift day, fraudsters switch to fresh mule accounts (the old ones got flagged)
+        new_mules = mules
+        if cfg.drift_day is not None and cfg.drift_new_mules:
+            new_mules = ([self._vpa(700000 + i) for i in range(cfg.n_mules - n_rented)]
+                         + [users[j].vpa for j in r.choice(len(users), size=n_rented, replace=False)])
         target = round(cfg.fraud_rate * n_normal / (1 - cfg.fraud_rate))
-        scenarios, weights = list(cfg.scenario_mix), np.array(list(cfg.scenario_mix.values()), dtype=float)
         victims = r.permutation(len(users))
         fraud, k = 0, 0
         while fraud < target:
+            day = int(r.integers(cfg.warmup_days, cfg.days))
+            mix = cfg.drift_scenario_mix if self._drifted(day) else cfg.scenario_mix
+            scenarios, weights = list(mix), np.array(list(mix.values()), dtype=float)
             fraud += self._incident(scenarios[r.choice(len(scenarios), p=weights / weights.sum())],
-                                    users[victims[k % len(victims)]], mules)
+                                    users[victims[k % len(victims)]], new_mules if self._drifted(day) else mules, day)
             k += 1
+        if new_mules is not mules:
+            mules = mules + [m for m in new_mules if m not in mules]
 
         tx = pd.DataFrame(self.rows, columns=["ts", "payer_id", "payer_vpa", "payee_vpa", "payee_kind", "category",
                                               "amount", "device_id", "city", "app", "is_fraud", "fraud_type",
@@ -379,9 +399,12 @@ def main() -> None:
     ap.add_argument("--days", type=int, default=SimConfig.days)
     ap.add_argument("--seed", type=int, default=SimConfig.seed)
     ap.add_argument("--fraud-rate", type=float, default=SimConfig.fraud_rate)
+    ap.add_argument("--drift-day", type=int, default=None, help="Phase 4: day fraudsters change tactics")
+    ap.add_argument("--festival-day", type=int, default=None, help="Phase 4: first day of a festive shopping week")
     ap.add_argument("--out", default="data")
     a = ap.parse_args()
-    cfg = SimConfig(n_users=a.users, days=a.days, seed=a.seed, fraud_rate=a.fraud_rate)
+    cfg = SimConfig(n_users=a.users, days=a.days, seed=a.seed, fraud_rate=a.fraud_rate, drift_day=a.drift_day,
+                    festival_start=a.festival_day)
     result = Simulator(cfg).run()
     save(result, Path(a.out), cfg)
     tx = result["transactions"]

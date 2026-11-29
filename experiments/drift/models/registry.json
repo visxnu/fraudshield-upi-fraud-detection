@@ -1,0 +1,61 @@
+{
+ "champion": "v2-day78",
+ "models": {
+  "v1-day50": {
+   "status": "retired",
+   "created": "day 50",
+   "train_window": [
+    7,
+    41
+   ],
+   "test_metrics": {
+    "pr_auc": 0.9918805246045554,
+    "recall": 0.9938271604938271
+   }
+  },
+  "v2-day78": {
+   "status": "champion",
+   "created": "day 78",
+   "train_window": [
+    7,
+    75
+   ],
+   "test_metrics": {
+    "pr_auc": 0.9800346519879104,
+    "recall": 0.9868421052631579
+   }
+  }
+ },
+ "events": [
+  {
+   "at": "day 50",
+   "event": "registered",
+   "version": "v1-day50",
+   "reason": "initial model, trained on days 8-41"
+  },
+  {
+   "at": "day 50",
+   "event": "promoted",
+   "version": "v1-day50",
+   "reason": "initial deployment"
+  },
+  {
+   "at": "day 78",
+   "event": "registered",
+   "version": "v2-day78",
+   "reason": "scheduled retrain after the day-71 performance alert; trained on days 8-70 (last 14 days weighted 3x)"
+  },
+  {
+   "at": "day 92",
+   "event": "retired",
+   "version": "v1-day50",
+   "reason": "replaced by v2-day78"
+  },
+  {
+   "at": "day 92",
+   "event": "promoted",
+   "version": "v2-day78",
+   "reason": "shadow week days 78-84: cost \u20b955,973 vs \u20b973,198 (missed fraud \u20b920,348 vs \u20b943,348), recall 99% vs 95%, PR-AUC 0.987 vs 0.980, false alarms/day 18 vs 9"
+  }
+ ]
+}

@@ -1,0 +1,83 @@
+{
+ "version": "v1-day50",
+ "features": [
+  "log_amount",
+  "hour",
+  "is_night",
+  "is_weekend",
+  "payee_is_merchant",
+  "cat_grocery",
+  "cat_food",
+  "cat_fuel",
+  "cat_shopping",
+  "cat_p2p",
+  "cat_utilities",
+  "cat_recharge",
+  "cat_electronics",
+  "payer_history_log",
+  "amount_vs_median",
+  "amount_vs_max",
+  "amount_zscore",
+  "log_secs_since_last",
+  "txns_10m",
+  "txns_1h",
+  "txns_24h",
+  "log_amount_1h",
+  "log_amount_24h",
+  "small_txns_1h",
+  "device_new",
+  "device_age_hours",
+  "devices_7d",
+  "payee_new_for_payer",
+  "payee_times_paid_log",
+  "city_away",
+  "app_unusual",
+  "payee_age_days",
+  "merchant_registered_days",
+  "payee_payers_24h",
+  "payee_payers_7d",
+  "payee_first_time_share_7d",
+  "log_payee_inflow_24h"
+ ],
+ "best_iteration": 245,
+ "thresholds": {
+  "review": 0.03637729957699776,
+  "block": 0.10860824584960938
+ },
+ "test_metrics": {
+  "pr_auc": 0.9918805246045554,
+  "roc_auc": 0.9999180012566002,
+  "recall_at_fpr_0.1%": 0.98559670781893,
+  "recall_at_fpr_0.5%": 0.9958847736625515,
+  "recall": 0.9938271604938271,
+  "precision": 0.7740384615384616,
+  "money_caught": 0.9997095030866826,
+  "alerts_per_day": 69.33333333333333,
+  "false_alarms_per_day": 15.666666666666666,
+  "blocked_recall": 0.9794238683127572,
+  "blocked_precision": 0.9015151515151515,
+  "frauds": 486,
+  "missed_rupees": 1900.0,
+  "cost": 48700.0
+ },
+ "splits": {
+  "train": [
+   7,
+   41
+  ]
+ },
+ "params": {
+  "objective": "binary:logistic",
+  "eval_metric": "aucpr",
+  "eta": 0.05,
+  "max_depth": 6,
+  "min_child_weight": 2,
+  "subsample": 0.8,
+  "colsample_bytree": 0.8,
+  "tree_method": "hist",
+  "scale_pos_weight": 5,
+  "seed": 0
+ },
+ "trained_at": "day 50",
+ "model_file": "fraud_xgb_v1-day50.json"
+}
