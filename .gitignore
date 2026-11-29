@@ -4,3 +4,5 @@ __pycache__/
 data/
 .env
 mlruns/
+mlflow.db
+mlartifacts/

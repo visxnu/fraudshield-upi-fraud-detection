@@ -16,7 +16,8 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
-      - name: Simulator and report run end to end
+      - name: Simulator, report and training run end to end
         run: |
-          python -m fraudshield.simulator --users 400 --days 25 --out data/ci
+          python -m fraudshield.simulator --users 800 --days 60 --out data/ci
           python -m fraudshield.report data/ci > /dev/null
+          python -m fraudshield.train --data data/ci --no-mlflow

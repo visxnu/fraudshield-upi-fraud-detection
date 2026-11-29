@@ -35,16 +35,26 @@ class SimConfig:
 
     # ---- realistic "noise": legitimate behaviour that LOOKS unusual, so fraud isn't trivially separable
     p_new_payee: float = 0.03          # a normal payment goes to someone/somewhere new
-    p_device_change: float = 0.02      # user gets a new phone during the period
+    p_device_change: float = 0.12      # v3: new phone OR app reinstall (resets the device ID) during the period
+    p_second_device: float = 0.06      # v3: user also pays from a second device (tablet, work phone)
     p_trip: float = 0.05               # user travels to another city for a few days
     p_big_purchase: float = 0.004      # per user per month: a phone/laptop at a new electronics shop
     p_rent: float = 0.35               # users who pay monthly rent over UPI
+    # v2 realism: legitimate look-alikes of each fraud pattern (added after v1 scored an unrealistic PR-AUC 0.99)
+    p_big_new_transfer: float = 0.12   # per user per month: large transfer to someone new (contractor, used bike...)
+    p_bill_split: float = 0.03         # per user per day: 2-4 quick payments to friends (splitting a bill)
+    n_new_merchants: int = 40          # legit shops that OPEN during the period: a rush of first-time customers
+    p_visit_new_shop: float = 0.03     # per user per day, while a shop in their city is in its first 2 weeks
 
     # ---- fraud
     fraud_rate: float = 0.005          # share of all transactions that are fraud (~0.5%)
     warmup_days: int = 7               # no fraud in the first week, so every victim has history
     n_mules: int = 90                  # accounts that receive stolen money
+    p_rented_mule: float = 0.4         # v2: mules that are real, old, normal-looking accounts lent to fraudsters
     n_fake_merchants: int = 30
+    p_hijacked_merchant: float = 0.3   # v2: "fake" shops that are long-registered merchant accounts taken over
+    p_remote_access: float = 0.3       # v2: takeovers via screen-sharing apps: victim's own phone, home city, daytime
+    p_small_fraud: float = 0.3         # v2: frauds that keep amounts close to the victim's normal spending
     scenario_mix: dict = field(default_factory=lambda: {
         "account_takeover":   0.35,    # SIM swap / stolen credentials: new device, burst of big transfers
         "social_engineering": 0.30,    # victim is tricked into paying from their OWN phone

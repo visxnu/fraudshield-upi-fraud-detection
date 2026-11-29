@@ -74,7 +74,8 @@ class User:
     favourites: dict = field(default_factory=dict)
     contacts: list = field(default_factory=list)
     contact_p: np.ndarray | None = None
-    device_change: int | None = None         # day the user switched to a new phone, if any
+    device_changes: list = field(default_factory=list)   # days the device ID changed (new phone / app reinstall)
+    second_device: str | None = None                      # tablet or work phone, used now and then
 
 
 class Simulator:
@@ -106,8 +107,9 @@ class Simulator:
 
     @staticmethod
     def _device_on(u: User, day: int) -> str:
-        """The phone a victim actually uses that day (they may have switched phones)."""
-        return f"D{u.idx:05d}b" if u.device_change is not None and day >= u.device_change else u.device
+        """The user's main device that day: each new phone / app reinstall gives a new ID (a, b, c...)."""
+        n = sum(day >= d for d in u.device_changes)
+        return f"D{u.idx:05d}{'abcd'[n]}"
 
     # ------------------------------------------------------------------ world
     def _make_merchants(self) -> pd.DataFrame:
@@ -119,17 +121,30 @@ class Simulator:
             name = f"{r.choice(MERCHANT_WORDS[cat])}.{city.lower()[:6]}{i}"
             onboarded = cfg.start - timedelta(days=int(r.integers(30, 1500)))
             rows.append((f"M{i:04d}", f"{name}@{r.choice(HANDLES)}", cat, city, onboarded))
-        # fake shops: registered shortly before they start collecting money
+        established = [row for row in rows if row[2] in ("shopping", "electronics")]
+        # fake shops collecting from victims for a few days. Most are newly registered; some (v2) are
+        # long-established merchant accounts that were taken over, so "merchant age" can't give them away.
         self.fake_windows = {}
         for j in range(cfg.n_fake_merchants):
             i = cfg.n_merchants + j
             start = int(r.integers(cfg.warmup_days, max(cfg.warmup_days + 1, cfg.days - 4)))
             length = int(r.integers(3, 8))
-            cat = r.choice(["shopping", "electronics"], p=[0.7, 0.3])
-            vpa = f"{r.choice(FAKE_WORDS)}{i}@{r.choice(HANDLES)}"
-            onboarded = cfg.start + timedelta(days=max(0, start - int(r.integers(1, 10))))
-            rows.append((f"M{i:04d}", vpa, cat, r.choice(CITIES), onboarded))
+            if r.random() < cfg.p_hijacked_merchant:
+                _, vpa, cat, _, _ = established[int(r.integers(len(established)))]
+            else:
+                cat = r.choice(["shopping", "electronics"], p=[0.7, 0.3])
+                vpa = f"{r.choice(FAKE_WORDS)}{i}@{r.choice(HANDLES)}"
+                onboarded = cfg.start + timedelta(days=max(0, start - int(r.integers(1, 10))))
+                rows.append((f"M{i:04d}", vpa, cat, r.choice(CITIES), onboarded))
             self.fake_windows[vpa] = (start, min(cfg.days - 1, start + length), cat)
+        # v2: legitimate shops that open during the period: a wave of first-time customers, like a fake shop
+        self.launches: dict[str, list[tuple[str, str, int]]] = {}
+        for j in range(cfg.n_new_merchants):
+            i = cfg.n_merchants + cfg.n_fake_merchants + j
+            cat, city, day = r.choice(["food", "shopping", "grocery"]), r.choice(CITIES), int(r.integers(0, cfg.days))
+            vpa = f"{r.choice(MERCHANT_WORDS[cat])}.{city.lower()[:6]}{i}@{r.choice(HANDLES)}"
+            rows.append((f"M{i:04d}", vpa, cat, city, cfg.start + timedelta(days=max(0, day - int(r.integers(0, 4))))))
+            self.launches.setdefault(city, []).append((vpa, cat, day))
         df = pd.DataFrame(rows, columns=["merchant_id", "vpa", "category", "city", "onboarded"])
         self.by_cat_city = {(c, city): g["vpa"].tolist()
                             for (c, city), g in df.iloc[:cfg.n_merchants].groupby(["category", "city"])}
@@ -165,7 +180,11 @@ class Simulator:
     # ------------------------------------------------------------------ normal behaviour
     def _simulate_user(self, u: User):
         r, cfg = self.rng, self.cfg
-        u.device_change = int(r.integers(5, cfg.days)) if r.random() < cfg.p_device_change else None
+        if r.random() < cfg.p_device_change:
+            n_changes = 2 if r.random() < 0.2 else 1
+            u.device_changes = sorted(int(d) for d in r.integers(3, cfg.days, size=n_changes))
+        if r.random() < cfg.p_second_device:
+            u.second_device = f"T{u.idx:05d}"
         trip = None
         if r.random() < cfg.p_trip:
             d0 = int(r.integers(0, cfg.days - 2))
@@ -196,7 +215,8 @@ class Simulator:
                     pool = self._merchants(cat, city) if new else u.favourites[cat]
                     payee, kind = r.choice(pool), "merchant"
                     amount = self._amount(median * u.mult, sigma)
-                self._add(self._ts(d, hour), u, payee, kind, cat, amount, device, city, u.app)
+                used = u.second_device if u.second_device and r.random() < 0.25 else device
+                self._add(self._ts(d, hour), u, payee, kind, cat, amount, used, city, u.app)
 
             # ---- monthly payments: rent, electricity, mobile recharge
             dom = day.day
@@ -214,24 +234,52 @@ class Simulator:
                 self._add(self._ts(d, r.choice(24, p=HOURS["shopping"])), u, r.choice(self._merchants("electronics", city)),
                           "merchant", "electronics", self._amount(32000 * u.mult, 0.5, round_to=100, low=8000),
                           device, city, u.app)
+            # ---- v2 look-alikes of fraud patterns ----
+            # big transfer to someone new: a contractor, a used bike, a deposit (looks like social engineering)
+            if r.random() < cfg.p_big_new_transfer / 30:
+                self._add(self._ts(d, r.choice(24, p=HOURS["day"])), u, self._vpa(int(r.integers(100000, 999999))),
+                          "person", "p2p", self._amount(15000 * u.mult, 0.6, round_to=500, low=3000), device, city, u.app)
+            # splitting a bill: a quick burst of payments to friends (looks like a velocity attack)
+            if r.random() < cfg.p_bill_split:
+                t = self._ts(d, r.choice(24, p=HOURS["food"]))
+                for _ in range(int(r.integers(2, 5))):
+                    self._add(t, u, u.contacts[r.choice(len(u.contacts), p=u.contact_p)], "person", "p2p",
+                              self._amount(400 * u.mult, 0.5, round_to=10), device, city, u.app)
+                    t += timedelta(seconds=int(r.integers(20, 240)))
+            # a new shop opened nearby: many first-time customers in its first two weeks (looks like a fake shop)
+            opening = [s for s in self.launches.get(city, []) if s[2] <= d < s[2] + 14]
+            if opening and r.random() < cfg.p_visit_new_shop:
+                vpa, cat, _ = opening[int(r.integers(len(opening)))]
+                median, sigma, _ = CATEGORIES[cat]
+                self._add(self._ts(d, r.choice(24, p=HOURS[cat])), u, vpa, "merchant", cat,
+                          self._amount(median * u.mult, sigma), device, city, u.app)
 
     # ------------------------------------------------------------------ fraud scenarios
     def _incident(self, scenario: str, u: User, mules: list[str]) -> int:
         r, cfg = self.rng, self.cfg
         inc = len(self.incidents)
+        mules = [m for m in mules if m != u.vpa]          # a rented mule never "robs" itself
         day = int(r.integers(cfg.warmup_days, cfg.days))
         other_city = r.choice([c for c in CITIES if c != u.city])
         start_n = len(self.rows)
 
+        small = r.random() < cfg.p_small_fraud       # v2: "low and slow" fraud that stays near normal amounts
+
         if scenario == "account_takeover":
-            # attacker on their own phone, often at night, drains via several transfers to mules
-            device, app = f"X{inc:05d}", (r.choice(APPS) if r.random() < 0.5 else u.app)
-            hour = int(r.integers(0, 6)) if r.random() < 0.6 else int(r.integers(6, 24))
+            if r.random() < cfg.p_remote_access:
+                # v2: victim installed a screen-sharing app: attacker drives the victim's OWN phone, daytime, at home
+                device, app, city = self._device_on(u, day), u.app, u.city
+                hour = int(r.integers(9, 22))
+            else:
+                # attacker on their own phone, often at night, usually in another city
+                device, app = f"X{inc:05d}", (r.choice(APPS) if r.random() < 0.5 else u.app)
+                hour = int(r.integers(0, 6)) if r.random() < 0.6 else int(r.integers(6, 24))
+                city = other_city if r.random() < 0.8 else u.city
             t = self._ts(day, hour)
-            city = other_city if r.random() < 0.8 else u.city         # attacker is usually elsewhere
             ceiling = min(UPI_LIMIT, 30000 * u.mult * r.uniform(0.8, 2.5))
             for _ in range(int(r.integers(2, 7))):
-                amount = max(2000, round(ceiling * r.uniform(0.25, 1.0) / 100) * 100)
+                amount = (self._amount(1500 * u.mult, 0.5, round_to=50, low=200) if small
+                          else max(2000, round(ceiling * r.uniform(0.25, 1.0) / 100) * 100))
                 self._add(t, u, r.choice(mules), "person", "p2p", amount, device, city, app, scenario, inc)
                 t += timedelta(minutes=int(r.integers(1, 9)), seconds=int(r.integers(60)))
 
@@ -240,7 +288,8 @@ class Simulator:
             t = self._ts(day, int(r.integers(9, 22)))
             mule = r.choice(mules)
             for _ in range(int(r.integers(1, 4))):
-                amount = self._amount(9000 * u.mult, 0.7, round_to=100, low=1000)
+                amount = (self._amount(2000 * u.mult, 0.5, round_to=100, low=300) if small
+                          else self._amount(9000 * u.mult, 0.7, round_to=100, low=1000))
                 self._add(t, u, mule, "person", "p2p", amount, self._device_on(u, day), u.city, u.app, scenario, inc)
                 t += timedelta(minutes=int(r.integers(3, 26)))
 
@@ -255,7 +304,8 @@ class Simulator:
                 t += timedelta(seconds=int(r.integers(10, 90)))
             t += timedelta(minutes=int(r.integers(1, 6)))
             for _ in range(int(r.integers(1, 3))):               # ... then empty it
-                amount = self._amount(20000 * u.mult, 0.6, round_to=100, low=5000)
+                amount = (self._amount(2500 * u.mult, 0.5, round_to=100, low=500) if small
+                          else self._amount(20000 * u.mult, 0.6, round_to=100, low=5000))
                 self._add(t, u, r.choice(mules), "person", "p2p", amount, device, city, u.app, scenario, inc)
                 t += timedelta(minutes=int(r.integers(1, 5)))
 
@@ -280,7 +330,11 @@ class Simulator:
             self._simulate_user(u)
         n_normal = len(self.rows)
 
-        mules = [self._vpa(500000 + i) for i in range(cfg.n_mules)]
+        # mules: fresh accounts, plus (v2) real, years-old accounts that their owners rent out to fraudsters;
+        # those keep receiving normal payments from friends, so "new payee account" can't flag them
+        n_rented = int(round(cfg.n_mules * cfg.p_rented_mule))
+        mules = ([self._vpa(500000 + i) for i in range(cfg.n_mules - n_rented)]
+                 + [users[j].vpa for j in r.choice(len(users), size=n_rented, replace=False)])
         target = round(cfg.fraud_rate * n_normal / (1 - cfg.fraud_rate))
         scenarios, weights = list(cfg.scenario_mix), np.array(list(cfg.scenario_mix.values()), dtype=float)
         victims = r.permutation(len(users))

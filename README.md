@@ -2,7 +2,7 @@
 
 Scores every UPI payment for fraud in milliseconds and decides **allow / review / block**, with a reason for every decision ("new device + 6× usual amount + 2 am"). It monitors itself and retrains when fraudsters change tactics.
 
-> **Status:** Phase 1 of 5 complete: a realistic transaction simulator with four fraud scenarios (11 tests).
+> **Status:** Phase 2 of 5 complete. On the unseen test period, **XGBoost catches 97.9% of fraud while flagging only 0.1% of legitimate payments** (rules baseline: 35.0%), stopping 99.5% of fraudulent rupees. 27 tests, including leakage and train/serve-skew checks.
 
 ```
 Transaction simulator ──► Scoring API (FastAPI) ──► allow / review / block + reasons   [Phase 3]
@@ -23,6 +23,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m fraudshield.simulator --out data       # 5,000 users x 60 days, ~35 s
 .\.venv\Scripts\python.exe -m fraudshield.report data                # docs/data_report.md + charts
+.\.venv\Scripts\python.exe -m fraudshield.train --data data          # features, 4 models, model report, MLflow
+mlflow ui --backend-store-uri sqlite:///mlflow.db                    # browse experiment runs at http://127.0.0.1:5000
 ```
 
 The dataset is generated, not downloaded: the same `--seed` always produces the same data, so `data/` is not committed.
@@ -31,12 +33,13 @@ The dataset is generated, not downloaded: the same `--seed` always produces the 
 
 Real bank transactions are private, so this project **simulates** them. That's standard for fraud portfolio projects. The README says so openly, and the simulator is designed so the ML problem is realistic, not easy.
 
-**510,660 transactions · 5,000 users · 60 days · 2,553 fraudulent (0.50%) in 809 incidents** ([full report](docs/data_report.md))
+**542,371 transactions · 5,000 users · 60 days · 2,714 fraudulent (0.50%) in 837 incidents** ([full report](docs/data_report.md))
 
 ### Normal behaviour
 - 5,000 users in Kerala, Bengaluru, Chennai and Hyderabad, in three income bands, each with their own spending mix, favourite shops and 3–10 regular contacts.
 - Everyday payments (groceries, food, fuel, shopping, payments to people) at realistic times of day; monthly rent, electricity bills and mobile recharges.
-- **Legitimate behaviour that looks suspicious,** so fraud isn't trivially separable: new phones (2% of users), trips to other cities (5%), paying someone new (3% of payments), rare big electronics purchases at a never-used shop, and night owls.
+- **Legitimate behaviour that looks suspicious,** so fraud isn't trivially separable: new phones and app reinstalls (12% of users), second devices (6%), trips to other cities (5%), paying someone new (3% of payments), big first-time transfers (contractors, used bikes), bill-splitting bursts, newly opened shops with a rush of first-time customers, rare big electronics purchases, and night owls.
+- **Hard fraud:** rented mule accounts (old, normal-looking), hijacked long-registered merchant accounts, remote-access takeovers from the victim's own phone, and "low and slow" amounts.
 
 ### Four fraud scenarios
 | Scenario | What happens | Trace it leaves |
@@ -54,14 +57,14 @@ For each simple clue, the **single-signal AUC** measures how well it separates f
 
 | Clue (from past data only) | AUC alone |
 |---|---|
-| new payee in last 24 h | 0.920 |
-| new device in last 24 h | 0.828 |
-| payments in last 10 min | 0.803 |
-| amount vs user's usual | 0.773 |
-| away from home city | 0.741 |
-| night (0–5 am) | 0.677 |
+| new payee in last 24 h | 0.918 |
+| payments in last 10 min | 0.799 |
+| new device in last 24 h | 0.762 |
+| amount vs user's usual | 0.715 |
+| away from home city | 0.689 |
+| night (0–5 am) | 0.610 |
 
-No single clue is enough. "New payee" scores 0.92, but 16% of *normal* payments also go to someone new. Alone, it would flag ~72,000 innocent payments to catch 2,500 frauds. The model must **combine** clues, which is Phase 2.
+No single clue is enough. "New payee" scores 0.92, but 16% of *normal* payments also go to someone new. Alone, it would flag ~76,000 innocent payments to catch 2,700 frauds. The model must **combine** clues, which is Phase 2.
 
 ### Design decisions
 1. **Fraud is learnable but not trivial.** Every fraud signal also occurs in normal behaviour. A test fails if any single clue reaches AUC 0.95.
@@ -77,9 +80,55 @@ No single clue is enough. "New payee" scores 0.92, but 16% of *normal* payments 
 4. Social engineering happens on the victim's own phone. How could a model still catch it?
 5. Why is "single-signal AUC" a useful sanity check on a synthetic dataset?
 
+## Phase 2: features and models
+
+### One feature engine for training and live scoring
+[features.py](fraudshield/features.py) is a **streaming** engine: for each payment it computes 38 features from the state *before* the payment, then updates the state. Training replays history through it, and Phase 3's API will call the exact same code, so there's **no training/serving skew** and **no leakage by construction**. Two tests prove both: features of earlier payments never change when later ones are added, and the batch and live paths give identical numbers. It runs at about 5,800 payments per second (about 0.2 ms each).
+
+| Family | Examples |
+|---|---|
+| **Payer:** is this normal for *this* user? | amount vs their usual and their largest, new device and device age, first payment to this payee, payments in last 10 min / 1 h, tiny "test" payments, away from usual city |
+| **Payee:** who receives the money? | people paying this payee in 24 h / 7 days, share of first-time payers, account age, merchant registration age |
+| **Context** | hour, night, weekend, category |
+
+### Time-based split
+Days 1–7 are warm-up (history only) · **train** days 8–41 · **validation** days 42–50 (early stopping and thresholds) · **test** days 51–60, used once. A random split would let the model learn from the future (for example, a mule account first seen next month).
+
+### Results on the unseen test period ([full report](docs/model_report.md))
+
+| Model | PR-AUC | Recall @ 0.1% false alarms | Recall @ 0.5% false alarms |
+|---|---|---|---|
+| Rules (what a bank might run before ML) | 0.508 | 35.0% | 64.3% |
+| Logistic regression | 0.912 | 84.4% | 93.6% |
+| Random forest | 0.984 | 96.2% | 99.5% |
+| **XGBoost** | **0.988** | **97.9%** | **99.5%** |
+
+![Precision-recall curves on the test period](docs/img/pr_curves.png)
+
+**At the chosen operating point** (thresholds picked on validation by business cost: missed-fraud ₹ + ₹75 per alert), XGBoost on the 10 test days flags **98.3% of fraudulent payments** and stops **99.5% of fraudulent rupees**, with **54 alerts a day, 12 of them false**, out of ~8,700 payments a day. A second, stricter threshold **auto-blocks** 97.2% of fraud at 88.8% precision; the rest goes to an analyst.
+
+| Scenario | Caught |
+|---|---|
+| Account takeover | 100% |
+| Test then drain | 100% |
+| Social engineering | 95.6% |
+| **Fake merchant** | **63.6%**: the hard case (a hijacked old shop selling at normal prices) |
+
+### Honest notes (say these in interviews)
+- **The first model scored PR-AUC 0.994. I didn't report it; I investigated.** There was no leakage, but the simulator was too easy: fraud was always huge, mules and fake shops were always brand new, and only 2% of normal users ever changed device, so "device age" alone carried 40% of the model. I added realistic hard cases (rented mule accounts, hijacked merchants, remote-access takeovers, small frauds, legitimate look-alikes, app reinstalls and second devices) and then **stopped tuning the data**, rather than tuning it toward a target score.
+- **Synthetic data overstates real-world performance.** Real fraud has label noise (unreported fraud, disputed payments) and adversaries who adapt. The *relative* results are the meaningful ones: ML vs rules, which scenarios are hard, and the cost trade-off. Phase 4 tests what happens when fraudsters change tactics.
+- **Device signals dominate,** as they do in real UPI fraud systems, which is exactly why remote-access scams (on the victim's own phone) are so damaging in practice.
+
+### Interview questions for Phase 2
+1. Why replay history through a streaming engine instead of computing features with pandas group-bys?
+2. Why a time-based split? What could go wrong with a random split here?
+3. Why PR-AUC and recall at a fixed false-alarm rate, instead of accuracy or ROC-AUC?
+4. How did you choose the thresholds? Why two (review and block)?
+5. Your first model scored 0.994. How did you know something was wrong, and what did you do?
+
 ## Roadmap
 - [x] **Phase 1:** transaction simulator, 4 fraud scenarios, data report, tests
-- [ ] **Phase 2:** point-in-time features, time-based split, baselines vs XGBoost, PR-AUC, cost-based threshold, MLflow
+- [x] **Phase 2:** streaming feature engine, time-based split, rules vs LR vs RF vs XGBoost, PR-AUC, cost-based thresholds, MLflow tracking
 - [ ] **Phase 3:** real-time scoring API, online feature store, SHAP reasons, latency testing
 - [ ] **Phase 4:** drift detection, automatic retraining, champion vs challenger
 - [ ] **Phase 5:** dashboard with analyst review queue, Docker, CI, deploy

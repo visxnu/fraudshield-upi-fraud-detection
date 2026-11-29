@@ -59,8 +59,11 @@ def test_scenarios_behave_as_designed(result, tx):
     mules = set(result["truth"]["mules"])
     fakes = set(result["truth"]["fake_merchants"])
     ato = tx[tx.fraud_type == "account_takeover"]
-    assert ato["device_id"].str.startswith("X").all()           # attacker's own phone
+    attacker_phone = ato["device_id"].str.startswith("X")
+    assert attacker_phone.mean() > 0.5                           # mostly the attacker's own phone ...
+    assert (~attacker_phone).any()                               # ... some via remote access on the victim's
     assert ato["payee_vpa"].isin(mules).all()
+    assert not (tx["payer_vpa"] == tx["payee_vpa"]).any()        # nobody pays themselves
     se = tx[tx.fraud_type == "social_engineering"]
     assert se["device_id"].str.startswith("D").all()            # victim's own phone
     assert tx.loc[tx.fraud_type == "fake_merchant", "payee_vpa"].isin(fakes).all()
@@ -73,14 +76,27 @@ def test_mules_collect_from_many_victims(result, tx):
     assert per_mule.max() >= 2          # the "many strangers pay this account" pattern exists
 
 
+def test_hard_cases_exist(result, tx):
+    """v2 realism: rented mules look like normal accounts; some fake shops are old, hijacked merchants."""
+    users = set(result["users"]["vpa"])
+    rented = [m for m in result["truth"]["mules"] if m in users]
+    assert rented and tx.loc[tx.is_fraud == 0, "payee_vpa"].isin(rented).any()   # also receive normal payments
+    merchants = result["merchants"].set_index("vpa")
+    fake_onboarded = merchants.loc[result["truth"]["fake_merchants"], "onboarded"]
+    assert (fake_onboarded < CFG.start).any()                                    # hijacked established shops
+    normal_new_shop = merchants[merchants["onboarded"] >= CFG.start].index.difference(result["truth"]["fake_merchants"])
+    assert tx.loc[tx.is_fraud == 0, "payee_vpa"].isin(normal_new_shop).any()     # legit grand openings
+
+
 # ------------------------------------------------------------------ realism: normal users ALSO look unusual sometimes
 
 def test_legitimate_noise_exists(result, tx):
     normal = tx[tx.is_fraud == 0]
     users = result["users"].set_index("user_id")
     assert normal["device_id"].str.endswith("b").any()                         # people get new phones
+    assert normal["device_id"].str.startswith("T").any()                       # ... and use tablets
     assert (normal["city"] != normal["payer_id"].map(users["home_city"])).any()  # people travel
-    assert (normal["category"] == "electronics").any()                           # big legit purchases
+    assert (normal["amount"] >= 10000).sum() >= 20                               # big legit payments
     assert (normal["ts"].dt.hour < 6).mean() > 0.01                              # some night-owls
 
 
