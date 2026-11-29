@@ -2,7 +2,7 @@
 
 Scores every UPI payment for fraud in milliseconds and decides **allow / review / block**, with a reason for every decision ("new device + 6× usual amount + 2 am"). It monitors itself and retrains when fraudsters change tactics.
 
-> **Status:** Phase 2 of 5 complete. On the unseen test period, **XGBoost catches 97.9% of fraud while flagging only 0.1% of legitimate payments** (rules baseline: 35.0%), stopping 99.5% of fraudulent rupees. 27 tests, including leakage and train/serve-skew checks.
+> **Status:** Phase 3 of 5 complete. On the unseen test period, **XGBoost catches 97.9% of fraud while flagging only 0.1% of legitimate payments** (rules baseline: 35.0%). The scoring API decides in **0.8 ms server-side (3.5 ms p99 over HTTP)** and explains every flagged payment. 41 tests, including leakage, train/serve-skew and SHAP-correctness checks.
 
 ```
 Transaction simulator ──► Scoring API (FastAPI) ──► allow / review / block + reasons   [Phase 3]
@@ -25,6 +25,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m fraudshield.report data                # docs/data_report.md + charts
 .\.venv\Scripts\python.exe -m fraudshield.train --data data          # features, 4 models, model report, MLflow
 mlflow ui --backend-store-uri sqlite:///mlflow.db                    # browse experiment runs at http://127.0.0.1:5000
+.\.venv\Scripts\python.exe -m uvicorn fraudshield.api:create_app --factory --port 8000   # scoring API, docs at /docs
+.\.venv\Scripts\python.exe -m fraudshield.loadtest --n 3000 --concurrency 1 4 16         # with the API running
 ```
 
 The dataset is generated, not downloaded: the same `--seed` always produces the same data, so `data/` is not committed.
@@ -126,10 +128,52 @@ Days 1–7 are warm-up (history only) · **train** days 8–41 · **validation**
 4. How did you choose the thresholds? Why two (review and block)?
 5. Your first model scored 0.994. How did you know something was wrong, and what did you do?
 
+## Phase 3: real-time scoring API
+
+```
+POST /score  {"payer_id": "U00042", "payee_vpa": "quick.cash777@ybl", "payee_kind": "person", "category": "p2p",
+              "amount": 45000, "device_id": "NEW-PHONE-1", "city": "Delhi", "app": "Paytm", "ts": "2026-10-21T02:14:00"}
+
+→ {"score": 0.882, "decision": "block", "latency_ms": 4.8,
+   "reasons": ["payment from a device never seen for this user",
+               "amount ₹45,000 is 92× this user's usual",
+               "first payment to this payee"]}
+```
+The same user's normal ₹480 grocery payment scores 0.00001 → **allow**.
+
+| Part | Where | Notes |
+|---|---|---|
+| **Scorer** | [scoring.py](fraudshield/scoring.py) | Same `FeatureEngine` as training → XGBoost → allow / review / block using the model card's thresholds → state update. Every *attempt* updates the state, even blocked ones, because a burst of blocked attempts is itself a signal |
+| **Explanations** | scoring.py | XGBoost's built-in **TreeSHAP** (`pred_contribs`), exact for tree models with no extra library. The top positive contributions become plain sentences. Computed only for review/block by default, since those are the payments someone will ask "why?" about |
+| **Online state** | `warm_engine` | At startup, replays history (days 1–50: 450k payments in **8 s**) so every user's past is known; then it learns from each live payment |
+| **API** | [api.py](fraudshield/api.py) | FastAPI: `/score` (validated input, e.g. the ₹1,00,000 UPI limit; optional `X-API-Key`), `/model`, `/stats` (decision counts, p50/p95/p99), `/decisions` (recent, for the dashboard), `/demo/replay` (score held-out payments as live traffic, with live precision and recall) |
+| **Load test** | [loadtest.py](fraudshield/loadtest.py) | Real HTTP requests with held-out payments in time order ([report](docs/latency_report.md)) |
+
+### Performance (laptop, one worker)
+| Concurrent clients | Throughput | p50 | p99 |
+|---|---|---|---|
+| 1 | 409 req/s | 2.3 ms | 3.5 ms |
+| 4 | **629 req/s** | 6.0 ms | 10.0 ms |
+| 16 | 626 req/s | 24.9 ms | 36.2 ms |
+
+Scoring itself takes **0.8 ms**; the rest is HTTP and JSON. Throughput levels off at about 630 req/s because the per-user state is shared, so a worker scores one payment at a time. To scale out, run several workers and route each payer to the same one (shard by payer ID), or move the state to Redis. That's the production design; this repo keeps the state in memory.
+
+### Verified by tests
+- **Live = offline:** the API's score for a payment equals the training pipeline's score (to 0.0001).
+- **SHAP is exact:** bias + contributions = the model's raw output for every payment checked.
+- The model refuses to load if its feature list differs from the code's, so a stale model can never silently get the wrong inputs.
+
+### Interview questions for Phase 3
+1. How do you guarantee the features at scoring time match the features at training time?
+2. What does a SHAP value mean for one payment? Why compute it only for flagged payments?
+3. Why does throughput stop growing beyond 4 clients? How would you scale to 10,000 payments a second?
+4. Should a *blocked* payment update the user's state? Why?
+5. What happens to this service's state on restart, and how would you make it durable?
+
 ## Roadmap
 - [x] **Phase 1:** transaction simulator, 4 fraud scenarios, data report, tests
 - [x] **Phase 2:** streaming feature engine, time-based split, rules vs LR vs RF vs XGBoost, PR-AUC, cost-based thresholds, MLflow tracking
-- [ ] **Phase 3:** real-time scoring API, online feature store, SHAP reasons, latency testing
+- [x] **Phase 3:** real-time scoring API, shared feature engine, SHAP reasons, load test (p99 3.5 ms)
 - [ ] **Phase 4:** drift detection, automatic retraining, champion vs challenger
 - [ ] **Phase 5:** dashboard with analyst review queue, Docker, CI, deploy
 
