@@ -9,15 +9,15 @@ Scores every UPI payment for fraud in milliseconds and decides **allow / review 
 ![FraudShield dashboard: live statistics, review queue with reasons, live feed](docs/screenshots/dashboard.jpg)
 
 ```
-Transaction simulator ──► Scoring API (FastAPI) ──► allow / review / block + reasons   [Phase 3 ✅]
+Transaction simulator ──► Scoring API (FastAPI) ──► allow / review / block + reasons
   (UPI traffic +            │  online features: payments in last 10 min, amount vs usual, new device…
    injected fraud)          ▼
-  [Phase 1 ✅]       XGBoost model ◄── registry (champion / challenger) ◄── training    [Phase 2 ✅]
+                     XGBoost model ◄── registry (champion / challenger) ◄── training
                             │                                    ▲
-                    Weekly monitoring: drift (PSI) + delayed-label performance          [Phase 4 ✅]
+                    Weekly monitoring: drift (PSI) + delayed-label performance
                       ──► retrain ──► shadow week ──► promote if cheaper
                             │                                    │
-                    Dashboard: live feed, alerts with reasons, analyst review queue ─────┘ labels  [Phase 5 ✅]
+                    Dashboard: live feed, alerts with reasons, analyst review queue ─────┘ labels
 ```
 
 **Quick start with Docker:**
@@ -90,13 +90,6 @@ No single clue is enough. "New payee" scores 0.92, but 16% of *normal* payments 
 4. **Point-in-time clues.** Every clue uses only *earlier* transactions. Using future data ("leakage") is the most common mistake in fraud projects, and interviewers check for it.
 5. **Reproducible:** one seed, one dataset. Settings live in [config.py](fraudshield/config.py), including the tactics change and festival week used in Phase 4.
 
-### Interview questions for Phase 1
-1. Why is accuracy a useless metric at 0.5% fraud? What would you use instead?
-2. Why did you deliberately add legitimate behaviour that looks like fraud?
-3. What is data leakage, and how could it sneak into fraud features?
-4. Social engineering happens on the victim's own phone. How could a model still catch it?
-5. Why is "single-signal AUC" a useful sanity check on a synthetic dataset?
-
 ## Phase 2: features and models
 
 ### One feature engine for training and live scoring
@@ -136,13 +129,6 @@ Days 1–7 are warm-up (history only) · **train** days 8–41 · **validation**
 - **Synthetic data overstates real-world performance.** Real fraud has label noise (unreported fraud, disputed payments) and adversaries who adapt. The *relative* results are the meaningful ones: ML vs rules, which scenarios are hard, and the cost trade-off. Phase 4 tests what happens when fraudsters change tactics.
 - **Device signals dominate,** as they do in real UPI fraud systems, which is exactly why remote-access scams (on the victim's own phone) are so damaging in practice.
 
-### Interview questions for Phase 2
-1. Why replay history through a streaming engine instead of computing features with pandas group-bys?
-2. Why a time-based split? What could go wrong with a random split here?
-3. Why PR-AUC and recall at a fixed false-alarm rate, instead of accuracy or ROC-AUC?
-4. How did you choose the thresholds? Why two (review and block)?
-5. Your first model scored 0.994. How did you know something was wrong, and what did you do?
-
 ## Phase 3: real-time scoring API
 
 ```
@@ -177,13 +163,6 @@ Scoring itself takes **~1 ms**; the rest is HTTP and JSON. Throughput levels off
 - **Live = offline:** the API's score for a payment equals the training pipeline's score (to 0.0001).
 - **SHAP is exact:** bias + contributions = the model's raw output for every payment checked.
 - The model refuses to load if its feature list differs from the code's, so a stale model can never silently get the wrong inputs.
-
-### Interview questions for Phase 3
-1. How do you guarantee the features at scoring time match the features at training time?
-2. What does a SHAP value mean for one payment? Why compute it only for flagged payments?
-3. Why does throughput stop growing beyond 4 clients? How would you scale to 10,000 payments a second?
-4. Should a *blocked* payment update the user's state? Why?
-5. What happens to this service's state on restart, and how would you make it durable?
 
 ## Phase 4: monitoring, retraining and champion vs challenger
 
@@ -220,13 +199,6 @@ With full hindsight, the old model **dipped from 99% to 85% recall** in the firs
 - **Detection to fix took 28 days** (tactics changed on day 64; the better model went live on day 92). Most of that is waiting for labels and the shadow week. Faster fraud reports, or a shorter shadow when the gap is large, would cut it. A good discussion point.
 - **Data drift ≠ worse model.** The biggest drift alarm (Diwali) needed no action, and the harmful change produced only moderate drift. That's why the decision to retrain rests on delayed labels, not on PSI.
 
-### Interview questions for Phase 4
-1. Why didn't the Diwali drift alarm trigger retraining? What would have happened if it had?
-2. Fraud labels arrive late. How does that shape the monitoring design?
-3. What is a shadow deployment, and why not just compare the models on old test data?
-4. Why promote on business cost instead of PR-AUC? What's the risk of changing the rule after seeing results?
-5. The old model partly recovered without retraining. Why? Would you have retrained anyway?
-
 ## Phase 5: analyst dashboard, Docker and deployment
 
 | Part | Where | Notes |
@@ -242,13 +214,6 @@ With full hindsight, the old model **dipped from 99% to 85% recall** in the firs
 **Known difference in the live demo:** to fit the free server's 512 MB of memory, the deployed container simulates a **2,000-user** world, while the model was trained on 5,000 users. In a smaller world, shops have fewer customers, so payee-popularity features run lower and ordinary payees look slightly more suspicious: expect a somewhat higher false-alarm rate online than in the offline report. It's a small, real example of the distribution shift Phase 4 monitors for. The fix would be to train on the same world size, or to normalise those features by population.
 
 **Fixed while testing in the browser:** explanations said "large amount: ₹6" for a tiny card-testing payment (SHAP says a feature pushed the score *up*, not in which direction the value is unusual), and raw names like "cat electronics" leaked through. Reason texts are now direction-aware and tested.
-
-### Interview questions for Phase 5
-1. How do analyst decisions get back into the model, and why does that create a label delay?
-2. Why generate the demo data at Docker build time rather than at container start?
-3. Why a separate, smaller requirements file for serving?
-4. What would you change before letting real analysts use this? (authentication, audit log, persistent state, multiple workers)
-5. SHAP said "amount" pushed a ₹6 payment toward fraud. Why was the first explanation text wrong?
 
 ## Roadmap
 - [x] **Phase 1:** transaction simulator, 4 fraud scenarios, data report, tests
